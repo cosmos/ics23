@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: bufbuild/buf-setup-action@v1.49.0
       - uses: bufbuild/buf-lint-action@v1
         with:
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     name: Protobuf break check
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: bufbuild/buf-setup-action@v1.49.0
       - uses: bufbuild/buf-breaking-action@v1
         with:
