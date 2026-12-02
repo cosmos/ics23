@@ -121,7 +121,10 @@ func (op *LeafOp) Apply(key []byte, value []byte) ([]byte, error) {
 		return nil, fmt.Errorf("prehash value, %w", err)
 	}
 
-	data := op.Prefix
+	// Copy the prefix into a new slice: appending to op.Prefix directly would write
+	// into its spare capacity, which the caller may still be using.
+	data := make([]byte, 0, len(op.Prefix)+len(pkey)+len(pvalue))
+	data = append(data, op.Prefix...)
 	data = append(data, pkey...)
 	data = append(data, pvalue...)
 
@@ -133,7 +136,9 @@ func (op *InnerOp) Apply(child []byte) ([]byte, error) {
 	if len(child) == 0 {
 		return nil, errors.New("inner op needs child value")
 	}
-	preimage := op.Prefix
+	// Copy the prefix into a new slice, as in LeafOp.Apply.
+	preimage := make([]byte, 0, len(op.Prefix)+len(child)+len(op.Suffix))
+	preimage = append(preimage, op.Prefix...)
 	preimage = append(preimage, child...)
 	preimage = append(preimage, op.Suffix...)
 	return doHash(op.Hash, preimage)

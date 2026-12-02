@@ -542,3 +542,49 @@ func convertVarIntToBytes(orig int64, buf [binary.MaxVarintLen64]byte) []byte {
 	n := binary.PutVarint(buf[:], orig)
 	return buf[:n]
 }
+
+// TestOpApplyDoesNotWriteIntoPrefix checks that Apply does not write into the
+// backing array of op.Prefix when it has spare capacity, which used to corrupt
+// a suffix (or any other data) stored right after the prefix.
+func TestOpApplyDoesNotWriteIntoPrefix(t *testing.T) {
+	t.Run("inner op", func(t *testing.T) {
+		buf := []byte{0x01, 0x02, 0xc1, 0xc2}
+		op := &InnerOp{Hash: HashOp_SHA256, Prefix: buf[:2], Suffix: buf[2:4]}
+		child := []byte{0xaa, 0xbb}
+
+		expected, err := doHash(HashOp_SHA256, []byte{0x01, 0x02, 0xaa, 0xbb, 0xc1, 0xc2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := op.Apply(child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(res, expected) {
+			t.Errorf("bad result: %s vs %s", toHex(res), toHex(expected))
+		}
+		if !bytes.Equal(op.Suffix, []byte{0xc1, 0xc2}) {
+			t.Errorf("Apply modified op.Suffix: %s", toHex(op.Suffix))
+		}
+	})
+
+	t.Run("leaf op", func(t *testing.T) {
+		buf := []byte{0x00, 0x77, 0x77, 0x77, 0x77}
+		op := &LeafOp{Hash: HashOp_SHA256, Length: LengthOp_NO_PREFIX, Prefix: buf[:1]}
+
+		expected, err := doHash(HashOp_SHA256, []byte{0x00, 'k', 'e', 'y', 'v', 'a', 'l', 'u', 'e'})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := op.Apply([]byte("key"), []byte("value"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(res, expected) {
+			t.Errorf("bad result: %s vs %s", toHex(res), toHex(expected))
+		}
+		if !bytes.Equal(buf[1:], []byte{0x77, 0x77, 0x77, 0x77}) {
+			t.Errorf("Apply wrote past op.Prefix into the caller's buffer: %s", toHex(buf))
+		}
+	})
+}
