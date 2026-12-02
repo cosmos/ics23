@@ -150,3 +150,65 @@ func TestGetPosition(t *testing.T) {
 
 	}
 }
+
+func TestEmptyBranchMerkOrder(t *testing.T) {
+	// merk layout [0, 2, 1]: bytes hold branches in the order left, right, here
+	spec := &InnerSpec{
+		ChildOrder:      []int32{0, 2, 1},
+		ChildSize:       32,
+		MinPrefixLength: 1,
+		MaxPrefixLength: 1,
+		EmptyChild:      []byte("32_empty_child_placeholder_bytes"),
+		Hash:            HashOp_SHA256,
+	}
+	e, x := spec.EmptyChild, bytes.Repeat([]byte{7}, 32)
+
+	// branch 1 sits at position 2, after two children
+	if minPrefix, _, _, _ := getPadding(spec, 1); minPrefix != 65 {
+		t.Fatalf("expected min prefix 65, got %d", minPrefix)
+	}
+
+	op := func(prefix, suffix [][]byte) *InnerOp {
+		return &InnerOp{
+			Hash:   spec.Hash,
+			Prefix: append([]byte{1}, bytes.Join(prefix, nil)...),
+			Suffix: bytes.Join(suffix, nil),
+		}
+	}
+	cases := []struct {
+		op          *InnerOp
+		left, right bool
+	}{
+		{op([][]byte{e}, [][]byte{e}), true, false},
+		{op([][]byte{e}, [][]byte{x}), false, false},
+		{op([][]byte{e, e}, nil), true, true},
+		{op([][]byte{e, x}, nil), true, false},
+		{op([][]byte{x, e}, nil), false, true},
+		{op(nil, [][]byte{x, e}), false, false},
+		{op(nil, [][]byte{e, e}), false, true},
+	}
+	for i, tc := range cases {
+		left, err := leftBranchesAreEmpty(spec, tc.op)
+		if err != nil || left != tc.left {
+			t.Errorf("case %d left: got %t, %v", i, left, err)
+		}
+		right, err := rightBranchesAreEmpty(spec, tc.op)
+		if err != nil || right != tc.right {
+			t.Errorf("case %d right: got %t, %v", i, right, err)
+		}
+	}
+}
+
+func TestRejectInvalidChildOrder(t *testing.T) {
+	for _, order := range [][]int32{{}, {0}, {0, 0}, {0, 2}, {1, 2}, {-1, 0}} {
+		spec := *IavlSpec
+		inner := *IavlSpec.InnerSpec
+		inner.ChildOrder = order
+		spec.InnerSpec = &inner
+
+		proof := &ExistenceProof{Key: []byte("a"), Value: []byte("b"), Leaf: IavlSpec.LeafSpec}
+		if err := proof.CheckAgainstSpec(&spec); err == nil {
+			t.Errorf("order %v: expected error", order)
+		}
+	}
+}
