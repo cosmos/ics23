@@ -457,10 +457,25 @@ mod tests {
 
     #[test]
     #[cfg(feature = "std")]
-    fn reject_empty_child_order() -> Result<()> {
-        // Found by fuzzing: `child_order.len() - 1` underflowed instead of failing verification.
+    fn reject_invalid_child_order() -> Result<()> {
+        // Empty was found by fuzzing: `child_order.len() - 1` underflowed instead of failing verification.
+        for order in [
+            vec![],
+            vec![0],
+            vec![0, 0],
+            vec![0, 2],
+            vec![1, 2],
+            vec![-1, 0],
+        ] {
+            check_rejects_child_order(order)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "std")]
+    fn check_rejects_child_order(order: Vec<i32>) -> Result<()> {
         let mut spec = iavl_spec();
-        spec.inner_spec.as_mut().unwrap().child_order.clear();
+        spec.inner_spec.as_mut().unwrap().child_order = order;
 
         let (proof, data) = load_file("../testdata/iavl/exist_left.json")?;
         let value = data.value.unwrap();

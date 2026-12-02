@@ -119,10 +119,7 @@ fn check_existence_spec(proof: &ics23::ExistenceProof, spec: &ics23::ProofSpec) 
         ensure_leaf_prefix(&leaf.prefix, spec)?;
         ensure_leaf(leaf, leaf_spec)?;
         if let Some(inner_spec) = &spec.inner_spec {
-            ensure!(
-                !inner_spec.child_order.is_empty(),
-                "spec.inner_spec.child_order must not be empty"
-            );
+            ensure_child_order(&inner_spec.child_order)?;
         }
         // ensure min/max depths
         if spec.min_depth != 0 {
@@ -145,6 +142,16 @@ fn check_existence_spec(proof: &ics23::ExistenceProof, spec: &ics23::ProofSpec) 
     } else {
         bail!("Leaf and Leaf Spec must be set")
     }
+}
+
+fn ensure_child_order(order: &[i32]) -> Result<()> {
+    let mut sorted = order.to_vec();
+    sorted.sort_unstable();
+    ensure!(
+        sorted.len() >= 2 && sorted.iter().copied().eq(0..sorted.len() as i32),
+        "spec.inner_spec.child_order must be a permutation of 0..n with n >= 2"
+    );
+    Ok(())
 }
 
 fn ensure_leaf(leaf: &ics23::LeafOp, leaf_spec: &ics23::LeafOp) -> Result<()> {
@@ -308,64 +315,74 @@ fn has_padding(op: &ics23::InnerOp, pad: &Padding) -> bool {
         && (op.suffix.len() == pad.suffix)
 }
 
-fn get_padding(spec: &ics23::InnerSpec, branch: i32) -> Result<Padding> {
-    if let Some(&idx) = spec.child_order.iter().find(|&&x| x == branch) {
-        let prefix = idx * spec.child_size;
-        let suffix = spec.child_size as usize * (spec.child_order.len() - 1 - idx as usize);
-        Ok(Padding {
-            min_prefix: (prefix + spec.min_prefix_length) as usize,
-            max_prefix: (prefix + spec.max_prefix_length) as usize,
-            suffix,
-        })
-    } else {
-        bail!("Branch {} not found", branch);
+// get_position returns where the branch sits among the children in the node's bytes
+fn get_position(spec: &ics23::InnerSpec, branch: i32) -> Result<usize> {
+    match spec.child_order.iter().position(|&x| x == branch) {
+        Some(pos) => Ok(pos),
+        None => bail!("Branch {} not found", branch),
     }
+}
+
+fn get_padding(spec: &ics23::InnerSpec, branch: i32) -> Result<Padding> {
+    let idx = get_position(spec, branch)?;
+    let prefix = idx as i32 * spec.child_size;
+    let suffix = spec.child_size as usize * (spec.child_order.len() - 1 - idx);
+    Ok(Padding {
+        min_prefix: (prefix + spec.min_prefix_length) as usize,
+        max_prefix: (prefix + spec.max_prefix_length) as usize,
+        suffix,
+    })
 }
 
 // left_branches_are_empty returns true if the padding bytes correspond to all empty children
 // on the left side of this branch, ie. it's a valid placeholder on a leftmost path
 fn left_branches_are_empty(spec: &ics23::InnerSpec, op: &ics23::InnerOp) -> Result<bool> {
     let idx = order_from_padding(spec, op)?;
-    // count branches to left of this
-    let left_branches = idx as usize;
-    if left_branches == 0 {
+    if idx == 0 {
         return Ok(false);
     }
-    let child_size = spec.child_size as usize;
-    // compare prefix with the expected number of empty branches
-    let actual_prefix = match op.prefix.len().checked_sub(left_branches * child_size) {
-        Some(n) => n,
-        _ => return Ok(false),
-    };
-    for i in 0..left_branches {
-        let idx = spec.child_order.iter().find(|&&x| x == i as i32).unwrap();
-        let idx = *idx as usize;
-        let from = actual_prefix + idx * child_size;
-        if spec.empty_child != op.prefix[from..from + child_size] {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    branches_are_empty(spec, op, idx, 0..idx)
 }
 
 // right_branches_are_empty returns true if the padding bytes correspond to all empty children
 // on the right side of this branch, ie. it's a valid placeholder on a rightmost path
 fn right_branches_are_empty(spec: &ics23::InnerSpec, op: &ics23::InnerOp) -> Result<bool> {
     let idx = order_from_padding(spec, op)?;
-    // count branches to right of this one
-    let right_branches = spec.child_order.len() - 1 - idx as usize;
-    // compare suffix with the expected number of empty branches
-    if right_branches == 0 {
+    let last = spec.child_order.len() as i32 - 1;
+    if idx == last {
         return Ok(false);
     }
-    if op.suffix.len() != spec.child_size as usize {
-        return Ok(false);
-    }
-    for i in 0..right_branches {
-        let idx = spec.child_order.iter().find(|&&x| x == i as i32).unwrap();
-        let idx = *idx as usize;
-        let from = idx * spec.child_size as usize;
-        if spec.empty_child != op.suffix[from..from + spec.child_size as usize] {
+    branches_are_empty(spec, op, idx, idx + 1..last + 1)
+}
+
+// branches_are_empty returns true if every child of `op` in `branches` equals spec.empty_child.
+// `op` must have the padding of `own_branch`; siblings may sit in its prefix or suffix
+// depending on child_order.
+fn branches_are_empty(
+    spec: &ics23::InnerSpec,
+    op: &ics23::InnerOp,
+    own_branch: i32,
+    branches: core::ops::Range<i32>,
+) -> Result<bool> {
+    let child_size = spec.child_size as usize;
+    let own_pos = get_position(spec, own_branch)?;
+    let actual_prefix = match op.prefix.len().checked_sub(own_pos * child_size) {
+        Some(n) => n,
+        _ => return Ok(false),
+    };
+    for branch in branches {
+        let pos = get_position(spec, branch)?;
+        let from = if pos < own_pos {
+            actual_prefix + pos * child_size
+        } else {
+            (pos - own_pos - 1) * child_size
+        };
+        let bytes = if pos < own_pos {
+            &op.prefix
+        } else {
+            &op.suffix
+        };
+        if spec.empty_child != bytes[from..from + child_size] {
             return Ok(false);
         }
     }
@@ -692,6 +709,44 @@ mod tests {
             max_depth: 0,
             prehash_key_before_comparison: false,
         }
+    }
+
+    #[test]
+    fn check_empty_branch_merk_order() -> Result<()> {
+        // merk layout [0, 2, 1]: bytes hold branches in the order left, right, here
+        let mut spec = spec_with_empty_child();
+        spec.inner_spec.as_mut().unwrap().child_order = vec![0, 2, 1];
+        let inner = spec.inner_spec.as_ref().unwrap();
+        let e = inner.empty_child.clone();
+        let x = vec![7u8; 32];
+
+        // branch 1 sits at position 2, after two children
+        assert_eq!(get_padding(inner, 1)?.min_prefix, 65);
+
+        let op = |prefix: &[&[u8]], suffix: &[&[u8]]| InnerOp {
+            hash: inner.hash,
+            prefix: [&[1u8][..], &prefix.concat()].concat(),
+            suffix: suffix.concat(),
+        };
+        // (op, left_empty, right_empty)
+        let cases = [
+            (op(&[&e], &[&e]), true, false),
+            (op(&[&e], &[&x]), false, false),
+            (op(&[&e, &e], &[]), true, true),
+            (op(&[&e, &x], &[]), true, false),
+            (op(&[&x, &e], &[]), false, true),
+            (op(&[], &[&x, &e]), false, false),
+            (op(&[], &[&e, &e]), false, true),
+        ];
+        for (i, (op, left, right)) in cases.iter().enumerate() {
+            assert_eq!(left_branches_are_empty(inner, op)?, *left, "case {i} left");
+            assert_eq!(
+                right_branches_are_empty(inner, op)?,
+                *right,
+                "case {i} right"
+            );
+        }
+        Ok(())
     }
 
     struct EmptyBranchCase<'a> {

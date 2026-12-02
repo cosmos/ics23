@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // IavlSpec constrains the format from proofs-iavl (iavl merkle proofs)
@@ -172,6 +173,11 @@ func (p *ExistenceProof) CheckAgainstSpec(spec *ProofSpec) error {
 	}
 	if err := leaf.CheckAgainstSpec(spec); err != nil {
 		return fmt.Errorf("leaf, %w", err)
+	}
+	if spec.InnerSpec != nil {
+		if err := validateChildOrder(spec.InnerSpec.ChildOrder); err != nil {
+			return err
+		}
 	}
 	if spec.MinDepth > 0 && len(p.Path) < int(spec.MinDepth) {
 		return fmt.Errorf("innerOps depth too short: %d", len(p.Path))
@@ -416,28 +422,10 @@ func leftBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// count branches to left of this
-	leftBranches := int(idx)
-	if leftBranches == 0 {
+	if idx == 0 {
 		return false, nil
 	}
-	// compare prefix with the expected number of empty branches
-	actualPrefix := len(op.Prefix) - leftBranches*int(spec.ChildSize)
-	if actualPrefix < 0 {
-		return false, nil
-	}
-	for i := 0; i < leftBranches; i++ {
-		idx, err := getPosition(spec.ChildOrder, int32(i))
-		if err != nil {
-			return false, err
-		}
-
-		from := actualPrefix + idx*int(spec.ChildSize)
-		if !bytes.Equal(spec.EmptyChild, op.Prefix[from:from+int(spec.ChildSize)]) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return branchesAreEmpty(spec, op, idx, 0, idx)
 }
 
 // rightBranchesAreEmpty returns true if the padding bytes correspond to all empty siblings
@@ -447,27 +435,59 @@ func rightBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// count branches to right of this one
-	rightBranches := len(spec.ChildOrder) - 1 - int(idx)
-	if rightBranches == 0 {
+	last := int32(len(spec.ChildOrder) - 1)
+	if idx == last {
 		return false, nil
 	}
-	// compare suffix with the expected number of empty branches
-	if len(op.Suffix) != rightBranches*int(spec.ChildSize) {
-		return false, nil // sanity check
+	return branchesAreEmpty(spec, op, idx, idx+1, last+1)
+}
+
+// branchesAreEmpty returns true if every child of op in branches [from, to) equals spec.EmptyChild.
+// op must have the padding of ownBranch; siblings may sit in its prefix or suffix
+// depending on ChildOrder.
+func branchesAreEmpty(spec *InnerSpec, op *InnerOp, ownBranch, from, to int32) (bool, error) {
+	childSize := int(spec.ChildSize)
+	ownPos, err := getPosition(spec.ChildOrder, ownBranch)
+	if err != nil {
+		return false, err
 	}
-	for i := 0; i < rightBranches; i++ {
-		idx, err := getPosition(spec.ChildOrder, int32(i))
+	actualPrefix := len(op.Prefix) - ownPos*childSize
+	if actualPrefix < 0 {
+		return false, nil
+	}
+	for branch := from; branch < to; branch++ {
+		pos, err := getPosition(spec.ChildOrder, branch)
 		if err != nil {
 			return false, err
 		}
-
-		from := idx * int(spec.ChildSize)
-		if !bytes.Equal(spec.EmptyChild, op.Suffix[from:from+int(spec.ChildSize)]) {
+		var child []byte
+		if pos < ownPos {
+			start := actualPrefix + pos*childSize
+			child = op.Prefix[start : start+childSize]
+		} else {
+			start := (pos - ownPos - 1) * childSize
+			child = op.Suffix[start : start+childSize]
+		}
+		if !bytes.Equal(spec.EmptyChild, child) {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// validateChildOrder ensures order is a permutation of 0..n with n >= 2
+func validateChildOrder(order []int32) error {
+	sorted := slices.Clone(order)
+	slices.Sort(sorted)
+	if len(sorted) < 2 {
+		return fmt.Errorf("spec.InnerSpec.ChildOrder must have at least 2 children, got %v", order)
+	}
+	for i, c := range sorted {
+		if c != int32(i) {
+			return fmt.Errorf("spec.InnerSpec.ChildOrder must be a permutation of 0..n, got %v", order)
+		}
+	}
+	return nil
 }
 
 // getPosition checks where the branch is in the order and returns
