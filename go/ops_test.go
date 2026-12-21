@@ -542,3 +542,25 @@ func convertVarIntToBytes(orig int64, buf [binary.MaxVarintLen64]byte) []byte {
 	n := binary.PutVarint(buf[:], orig)
 	return buf[:n]
 }
+
+func TestValidateIavlOpsLeafErrorReportsActualValues(t *testing.T) {
+	// Leaf node (layerNum=0) with height=2, size=1, version=1 (varints: 4, 2, 2)
+	opBadHeight := &LeafOp{Prefix: []byte{4, 2, 2}}
+	err := validateIavlOps(opBadHeight, 0)
+	if err == nil {
+		t.Fatal("expected error for non-zero leaf height")
+	}
+	if got, want := err.Error(), "expected leaf node height to be 0, got: 2"; got != want {
+		t.Fatalf("unexpected error message: got %q, want %q", got, want)
+	}
+
+	// Leaf node (layerNum=0) with height=0, size=3, version=1 (varints: 0, 6, 2)
+	opBadSize := &LeafOp{Prefix: []byte{0, 6, 2}}
+	err = validateIavlOps(opBadSize, 0)
+	if err == nil {
+		t.Fatal("expected error for leaf size != 1")
+	}
+	if got, want := err.Error(), "expected leaf node size to be 1, got: 3"; got != want {
+		t.Fatalf("unexpected error message: got %q, want %q", got, want)
+	}
+}

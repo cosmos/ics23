@@ -61,10 +61,10 @@ func validateIavlOps(op opType, layerNum int) error {
 			return fmt.Errorf("expected remaining prefix length to be 0, got: %d", remLen)
 		}
 		if height != 0 {
-			return fmt.Errorf("expected leaf node height to be 0, got: %d", remLen)
+			return fmt.Errorf("expected leaf node height to be 0, got: %d", height)
 		}
 		if size != 1 {
-			return fmt.Errorf("expected leaf node size to be 1, got: %d", remLen)
+			return fmt.Errorf("expected leaf node size to be 1, got: %d", size)
 		}
 	} else {
 		// inner node
