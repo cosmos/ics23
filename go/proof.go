@@ -277,9 +277,42 @@ func (p *NonExistenceProof) Verify(spec *ProofSpec, root CommitmentRoot, key []b
 	return nil
 }
 
+// indexedSpec shares the inverse of ChildOrder across a path check. Keep it
+// local to the check so callers can reuse the same InnerSpec concurrently.
+type indexedSpec struct {
+	*InnerSpec
+	positions []int
+}
+
+func indexChildren(spec *InnerSpec) indexedSpec {
+	positions := make([]int, len(spec.ChildOrder))
+	for i, branch := range spec.ChildOrder {
+		// Record the first occurrence, using zero for a missing branch.
+		// Report errors only for branches that the caller actually queries.
+		if branch >= 0 && int(branch) < len(positions) && positions[branch] == 0 {
+			positions[branch] = i + 1
+		}
+	}
+	return indexedSpec{InnerSpec: spec, positions: positions}
+}
+
+func (spec indexedSpec) getPosition(branch int32) (int, error) {
+	if branch < 0 || int(branch) >= len(spec.positions) {
+		return -1, fmt.Errorf("invalid branch: %d", branch)
+	}
+	if pos := spec.positions[branch]; pos != 0 {
+		return pos - 1, nil
+	}
+	return -1, fmt.Errorf("branch %d not found in order %v", branch, spec.ChildOrder)
+}
+
 // IsLeftMost returns true if this is the left-most path in the tree, excluding placeholder (empty child) nodes
 func IsLeftMost(spec *InnerSpec, path []*InnerOp) (bool, error) {
-	minPrefix, maxPrefix, suffix, err := getPadding(spec, 0)
+	return indexChildren(spec).isLeftMost(path)
+}
+
+func (spec indexedSpec) isLeftMost(path []*InnerOp) (bool, error) {
+	minPrefix, maxPrefix, suffix, err := spec.getPadding(0)
 	if err != nil {
 		return false, err
 	}
@@ -287,7 +320,7 @@ func IsLeftMost(spec *InnerSpec, path []*InnerOp) (bool, error) {
 	// ensure every step has a prefix and suffix defined to be leftmost, unless it is a placeholder node
 	for _, step := range path {
 		if !hasPadding(step, minPrefix, maxPrefix, suffix) {
-			leftBranchesAreEmpty, err := leftBranchesAreEmpty(spec, step)
+			leftBranchesAreEmpty, err := spec.leftBranchesAreEmpty(step)
 			if err != nil {
 				return false, err
 			}
@@ -302,8 +335,12 @@ func IsLeftMost(spec *InnerSpec, path []*InnerOp) (bool, error) {
 
 // IsRightMost returns true if this is the right-most path in the tree, excluding placeholder (empty child) nodes
 func IsRightMost(spec *InnerSpec, path []*InnerOp) (bool, error) {
+	return indexChildren(spec).isRightMost(path)
+}
+
+func (spec indexedSpec) isRightMost(path []*InnerOp) (bool, error) {
 	last := len(spec.ChildOrder) - 1
-	minPrefix, maxPrefix, suffix, err := getPadding(spec, int32(last))
+	minPrefix, maxPrefix, suffix, err := spec.getPadding(int32(last))
 	if err != nil {
 		return false, err
 	}
@@ -311,7 +348,7 @@ func IsRightMost(spec *InnerSpec, path []*InnerOp) (bool, error) {
 	// ensure every step has a prefix and suffix defined to be rightmost, unless it is a placeholder node
 	for _, step := range path {
 		if !hasPadding(step, minPrefix, maxPrefix, suffix) {
-			rightBranchesAreEmpty, err := rightBranchesAreEmpty(spec, step)
+			rightBranchesAreEmpty, err := spec.rightBranchesAreEmpty(step)
 			if err != nil {
 				return false, err
 			}
@@ -341,13 +378,14 @@ func IsLeftNeighbor(spec *InnerSpec, left []*InnerOp, right []*InnerOp) (bool, e
 
 	// now topleft and topright are the first divergent nodes
 	// make sure they are left and right of each other
-	if !isLeftStep(spec, topleft, topright) {
+	indexed := indexChildren(spec)
+	if !indexed.isLeftStep(topleft, topright) {
 		return false, nil
 	}
 
 	// left and right are remaining children below the split,
 	// ensure left child is the rightmost path, and visa versa
-	isRightMost, err := IsRightMost(spec, left)
+	isRightMost, err := indexed.isRightMost(left)
 	if err != nil {
 		return false, err
 	}
@@ -355,7 +393,7 @@ func IsLeftNeighbor(spec *InnerSpec, left []*InnerOp, right []*InnerOp) (bool, e
 		return false, nil
 	}
 
-	isLeftMost, err := IsLeftMost(spec, right)
+	isLeftMost, err := indexed.isLeftMost(right)
 	if err != nil {
 		return false, err
 	}
@@ -367,12 +405,12 @@ func IsLeftNeighbor(spec *InnerSpec, left []*InnerOp, right []*InnerOp) (bool, e
 
 // isLeftStep assumes left and right have common parents
 // checks if left is exactly one slot to the left of right
-func isLeftStep(spec *InnerSpec, left *InnerOp, right *InnerOp) bool {
-	leftidx, err := orderFromPadding(spec, left)
+func (spec indexedSpec) isLeftStep(left *InnerOp, right *InnerOp) bool {
+	leftidx, err := spec.orderFromPadding(left)
 	if err != nil {
 		panic(err)
 	}
-	rightidx, err := orderFromPadding(spec, right)
+	rightidx, err := spec.orderFromPadding(right)
 	if err != nil {
 		panic(err)
 	}
@@ -393,8 +431,8 @@ func hasPadding(op *InnerOp, minPrefix, maxPrefix, suffix int) bool {
 }
 
 // getPadding determines prefix and suffix with the given spec and position in the tree
-func getPadding(spec *InnerSpec, branch int32) (minPrefix, maxPrefix, suffix int, err error) {
-	idx, err := getPosition(spec.ChildOrder, branch)
+func (spec indexedSpec) getPadding(branch int32) (minPrefix, maxPrefix, suffix int, err error) {
+	idx, err := spec.getPosition(branch)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -411,8 +449,8 @@ func getPadding(spec *InnerSpec, branch int32) (minPrefix, maxPrefix, suffix int
 
 // leftBranchesAreEmpty returns true if the padding bytes correspond to all empty siblings
 // on the left side of a branch, ie. it's a valid placeholder on a leftmost path
-func leftBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
-	idx, err := orderFromPadding(spec, op)
+func (spec indexedSpec) leftBranchesAreEmpty(op *InnerOp) (bool, error) {
+	idx, err := spec.orderFromPadding(op)
 	if err != nil {
 		return false, err
 	}
@@ -427,7 +465,7 @@ func leftBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
 		return false, nil
 	}
 	for i := 0; i < leftBranches; i++ {
-		idx, err := getPosition(spec.ChildOrder, int32(i))
+		idx, err := spec.getPosition(int32(i))
 		if err != nil {
 			return false, err
 		}
@@ -442,8 +480,8 @@ func leftBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
 
 // rightBranchesAreEmpty returns true if the padding bytes correspond to all empty siblings
 // on the right side of a branch, ie. it's a valid placeholder on a rightmost path
-func rightBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
-	idx, err := orderFromPadding(spec, op)
+func (spec indexedSpec) rightBranchesAreEmpty(op *InnerOp) (bool, error) {
+	idx, err := spec.orderFromPadding(op)
 	if err != nil {
 		return false, err
 	}
@@ -457,7 +495,7 @@ func rightBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
 		return false, nil // sanity check
 	}
 	for i := 0; i < rightBranches; i++ {
-		idx, err := getPosition(spec.ChildOrder, int32(i))
+		idx, err := spec.getPosition(int32(i))
 		if err != nil {
 			return false, err
 		}
@@ -470,27 +508,12 @@ func rightBranchesAreEmpty(spec *InnerSpec, op *InnerOp) (bool, error) {
 	return true, nil
 }
 
-// getPosition checks where the branch is in the order and returns
-// the index of this branch
-func getPosition(order []int32, branch int32) (int, error) {
-	if branch < 0 || int(branch) >= len(order) {
-		return -1, fmt.Errorf("invalid branch: %d", branch)
-	}
-	for i, item := range order {
-		if branch == item {
-			return i, nil
-		}
-	}
-
-	return -1, fmt.Errorf("branch %d not found in order %v", branch, order)
-}
-
 // This will look at the proof and determine which order it is...
 // So we can see if it is branch 0, 1, 2 etc... to determine neighbors
-func orderFromPadding(spec *InnerSpec, inner *InnerOp) (int32, error) {
+func (spec indexedSpec) orderFromPadding(inner *InnerOp) (int32, error) {
 	maxbranch := int32(len(spec.ChildOrder))
 	for branch := int32(0); branch < maxbranch; branch++ {
-		minp, maxp, suffix, err := getPadding(spec, branch)
+		minp, maxp, suffix, err := spec.getPadding(branch)
 		if err != nil {
 			return 0, err
 		}

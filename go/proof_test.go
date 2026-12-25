@@ -67,14 +67,15 @@ func TestEmptyBranch(t *testing.T) {
 			if err := tc.Op.CheckAgainstSpec(tc.Spec, 1); err != nil {
 				t.Errorf("Invalid InnerOp: %v", err)
 			}
-			leftBranchesAreEmpty, err := leftBranchesAreEmpty(tc.Spec.InnerSpec, tc.Op)
+			spec := indexChildren(tc.Spec.InnerSpec)
+			leftBranchesAreEmpty, err := spec.leftBranchesAreEmpty(tc.Op)
 			if err != nil {
 				t.Errorf("Error: %v", err)
 			}
 			if leftBranchesAreEmpty != tc.IsLeft {
 				t.Errorf("Expected leftBranchesAreEmpty to be %t but it wasn't", tc.IsLeft)
 			}
-			rightBranchesAreEmpty, err := rightBranchesAreEmpty(tc.Spec.InnerSpec, tc.Op)
+			rightBranchesAreEmpty, err := spec.rightBranchesAreEmpty(tc.Op)
 			if err != nil {
 				t.Errorf("Error: %v", err)
 			}
@@ -108,6 +109,18 @@ func TestGetPosition(t *testing.T) {
 			expError: nil,
 		},
 		{
+			name:   "success: permuted branches",
+			order:  []int32{2, 0, 3, 1},
+			branch: 1,
+			expPos: 3,
+		},
+		{
+			name:   "success: first matching position",
+			order:  []int32{-1, 2, 2, 4},
+			branch: 2,
+			expPos: 1,
+		},
+		{
 			name:     "failure: negative branch value",
 			order:    IavlSpec.InnerSpec.ChildOrder,
 			branch:   -1,
@@ -134,7 +147,8 @@ func TestGetPosition(t *testing.T) {
 		tc := tc
 
 		t.Run(tc.name, func(t *testing.T) {
-			pos, err := getPosition(tc.order, tc.branch)
+			spec := indexChildren(&InnerSpec{ChildOrder: tc.order})
+			pos, err := spec.getPosition(tc.branch)
 			if tc.expError == nil && err != nil {
 				t.Fatal(err)
 			}
